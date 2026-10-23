@@ -60,9 +60,15 @@ function cargarDatos_(ss) {
 }
 
 // Inserta o actualiza una fila (por columna clave) respetando el orden de encabezados real de la hoja
-function upsertFila_(ss, hoja, fila) {
-  var r = leerHoja_(ss, hoja);
-  if (!r.hoja) throw new Error('No existe la hoja ' + hoja + ' en la planilla.');
+function upsertFila_(ss, hoja, fila, memo) {
+  // memo (opcional): {hoja: lectura} para no releer la hoja entera en cada upsert de un mismo request
+  var r = memo && memo[hoja];
+  if (!r) {
+    r = leerHoja_(ss, hoja);
+    if (!r.hoja) throw new Error('No existe la hoja ' + hoja + ' en la planilla.');
+    r.siguiente = r.hoja.getLastRow() + 1;
+    if (memo) memo[hoja] = r;
+  }
   var clave = REGLAS.CLAVES[hoja];
   var valores = r.encabezados.map(function (h) {
     var v = fila[h];
@@ -71,11 +77,14 @@ function upsertFila_(ss, hoja, fila) {
     return v;
   });
   var existente = clave ? r.filas.filter(function (f) { return f[clave] === fila[clave]; })[0] : null;
-  var numFila = existente ? existente._fila : r.hoja.getLastRow() + 1;
+  var numFila = existente ? existente._fila : r.siguiente++;
+  if (!existente && clave) { var nueva = {}; nueva[clave] = fila[clave]; nueva._fila = numFila; r.filas.push(nueva); }
   var rango = r.hoja.getRange(numFila, 1, 1, valores.length);
   // Forzar texto plano en las columnas sensibles ANTES de escribir, así Sheets no convierte fechas ni ceros a la izquierda
   var textoCols = COLUMNAS_TEXTO[hoja] || [];
-  r.encabezados.forEach(function (h, j) { if (textoCols.indexOf(h) >= 0) r.hoja.getRange(numFila, j + 1).setNumberFormat('@'); });
+  var cols = [];
+  r.encabezados.forEach(function (h, j) { if (textoCols.indexOf(h) >= 0) cols.push(r.hoja.getRange(numFila, j + 1).getA1Notation()); });
+  if (cols.length) r.hoja.getRangeList(cols).setNumberFormat('@');
   rango.setValues([valores]);
   return numFila;
 }
