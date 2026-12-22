@@ -3,9 +3,10 @@
 //  para pasar de los datos de prueba a los reales.
 // ============================================================
 const CONFIG = {
-  // URL del deployment de Apps Script (termina en /exec).
+  // API en la plataforma INGECO (Vercel + Neon). La URL vieja de Apps Script reenvía acá.
   // Vacío = modo demostración: lee mock/datos.json y los cambios viven solo en esta pestaña.
-  API_URL: 'https://script.google.com/macros/s/AKfycbwzkDwZyq2TfONn8pU7k4wmicCGSp7xWNueG4TouFFjqqungnDI1Z7IRnLX4qP9yq5n/exec',
+  // En la PC (scripts/locales-local.mjs de ingeco-plataforma) usa el servidor local en memoria.
+  API_URL: /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? location.origin + '/api/locales' : 'https://ingeco-plataforma.vercel.app/api/locales',
 
   // PIN que acepta el modo demostración. En modo API el PIN lo valida el servidor.
   MOCK_PIN: '1234',
@@ -24,5 +25,5 @@ const CONFIG = {
   ALERTA_VENCIMIENTO: [30, 60, 90],
   ALERTA_AJUSTE: 30,
 
-  NOMBRE_EDIFICIO: 'Terminal de Ómnibus · INGECO S.A.',
+  NOMBRE_EDIFICIO: 'Terminal de Tucumán Bernabé Aráoz',
 };

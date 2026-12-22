@@ -1,6 +1,6 @@
 // ============================================================
 //  CAPA DE ACCESO A DATOS
-//  - Modo API  (CONFIG.API_URL definido): POST JSON a Apps Script.
+//  - Modo API  (CONFIG.API_URL definido): POST JSON a la plataforma INGECO.
 //  - Modo demo (CONFIG.API_URL vacío): carga mock/datos.json y aplica REGLAS en memoria.
 //  El resto de la app no distingue entre los dos.
 // ============================================================
@@ -47,6 +47,7 @@ var API = (function () {
     }
     var j;
     try { j = await r.json(); } catch (e) { var eFmt = new Error('El servidor respondió algo inesperado (' + r.status + '). Probá de nuevo en unos segundos.'); eFmt.reintentable = true; throw eFmt; }
+    if (r.status === 503 && !j.mantenimiento) { var eOc = new Error(j.error || 'El sistema está ocupado. Probá de nuevo en unos segundos.'); eOc.reintentable = true; throw eOc; }
     if (!j.ok) {
       if (j.codigo === 'PIN') { olvidarPin(); }
       throw new Error(j.error || 'Error desconocido.');
@@ -87,11 +88,13 @@ var API = (function () {
     }
     if (pin !== String(CONFIG.MOCK_PIN)) return { ok: false, codigo: 'PIN', error: 'PIN incorrecto.' };
     var d = await cargarMock();
-    if (accion === 'cargarTodo') return { ok: true, datos: d, diagnostico: [], modo: 'demo' };
+    d.alias = d.alias || [];
+    if (accion === 'cargarTodo') return { ok: true, datos: d, diagnostico: [], modo: 'demo', usuario: 'Demostración' };
+    if (accion === 'guardarLista') { d.listas[datos.lista] = datos.valores.filter(Boolean); return { ok: true, datos: d, mensaje: 'Lista guardada.' }; }
     var ctx = { usuario: 'demo', hoy: REGLAS.hoyISO(), ahora: REGLAS.ahoraISO() };
     var resultado = REGLAS.ejecutar(accion, d, datos, ctx);
     REGLAS.aplicar(d, resultado);
-    return { ok: true, datos: d, mensaje: resultado.mensaje };
+    return { ok: true, datos: d, mensaje: resultado.mensaje, avisos: resultado.avisos || [], id: resultado.id || '' };
   }
 
   async function post(accion, datos) {
@@ -125,5 +128,11 @@ var API = (function () {
     registrarPago: function (p) { return post('registrarPago', p); },
     anularCuota: function (p) { return post('anularCuota', p); },
     guardarMantenimiento: function (p) { return post('guardarMantenimiento', p); },
+    crearLocal: function (p) { return post('crearLocal', p); },
+    cargarCuota: function (p) { return post('cargarCuota', p); },
+    editarCuota: function (p) { return post('editarCuota', p); },
+    anularPago: function (p) { return post('anularPago', p); },
+    importarCobranzas: function (p) { return post('importarCobranzas', p); },
+    guardarLista: function (p) { return post('guardarLista', p); },
   };
 })();

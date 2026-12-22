@@ -22,10 +22,15 @@
   var iniciando = false;
   var CLAVE_CACHE = 'locales_datos_v1';
   var planillaUrl = '';         // enlace a la planilla de Google (lo manda el backend en cargarTodo)
+  var usuarioNombre = '';       // quién está operando (lo manda el backend)
+  var vistaActual = 'mapa';     // mapa | lista | cobranzas
+  var cobPeriodo = null;        // mes que muestra la vista Cobranzas (AAAA-MM)
+  var cobFiltro = 'saldo';      // saldo | todas | pagadas
+  var cobTexto = '';
 
   function recordarPlanilla(resp) {
     if (resp && resp.planillaUrl) { planillaUrl = resp.planillaUrl; try { localStorage.setItem('locales_planilla_url', planillaUrl); } catch (e) { } }
-    var b = $('btn-planilla'); if (b) b.hidden = !planillaUrl;
+    if (resp && resp.usuario) { usuarioNombre = resp.usuario; var q = $('quien'); if (q) q.textContent = usuarioNombre; }
   }
 
   function invalidar() { resumenCache = {}; }
@@ -139,6 +144,8 @@
     var n = calcularAlertas().total;
     ['alertas-num', 'alertas-num-movil'].forEach(function (id) { var el = $(id); if (el) { el.textContent = n; el.hidden = !n; } });
     if (localSel) renderFicha();
+    if (vistaActual === 'cobranzas') renderCobranzas();
+    if (!$('panel-alertas').hidden) renderAlertas();
   }
 
   function renderKpisEsqueleto() {
@@ -266,10 +273,13 @@
   }
   function cajaSector(sector) {
     var svg = $('mapa').querySelector('svg'); if (!svg || !vistaBase || !D) return vistaBase;
-    if (sector === 'TODO') return vistaBase.slice();
+    var r = svg.getBoundingClientRect(), vertical = r.width && r.height && r.width / r.height < 0.9;
+    // En pantalla vertical (celular) la terminal entera queda finita: se arranca por el extremo izquierdo, a la altura
+    // de los locales, y se recorre deslizando el dedo.
+    if (sector === 'TODO' && !vertical) return vistaBase.slice();
     var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
     D.locales.forEach(function (l) {
-      if (l.sector !== sector) return;
+      if (sector !== 'TODO' && l.sector !== sector) return;
       var zs = zonasDe(l); if (!zs.length) zs = [l.id_local];
       zs.forEach(function (idz) {
         var z = svg.getElementById(idz); if (!z) return;
@@ -278,6 +288,7 @@
       });
     });
     if (!n) return vistaBase.slice();
+    if (sector === 'TODO') { var hT = (y1 - y0) * 1.6 + 8, wT = hT * r.width / r.height; return [x0 - 6, (y0 + y1) / 2 - hT / 2, wT, hT]; }
     var mx = (x1 - x0) * 0.08 + 4, my = (y1 - y0) * 0.12 + 4;
     return ajustarAspecto([x0 - mx, y0 - my, (x1 - x0) + 2 * mx, (y1 - y0) + 2 * my]);
   }
@@ -404,7 +415,7 @@
       z.onclick = function () {
         var lz = localDeZona(z.id);
         if (lz) abrirFicha(lz.id_local, null, true);
-        else toast('La zona ' + z.id + ' del plano no tiene unidad asignada. Se asigna en la planilla de relevamiento (columna zonas_plano).', true);
+        else formZonaLibre(z.id, z.getAttribute('data-etiqueta') || z.id);
       };
       var bb = z.getBBox();
       var g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
@@ -497,7 +508,10 @@
     var h = '';
     h += '<div class="bloque"><h3>Estado del local <button class="btn btn-chico" data-accion="editar-local">Editar</button></h3><div class="datos">' +
       dato('Estado', '<span class="pill pill-' + r.estadoVisual + '">' + NOMBRE_ESTADO[r.estadoVisual] + '</span>') + dato('Superficie', l.m2 + ' m²') +
-      dato('Rubro', esc(l.rubro)) + dato('Sector', esc(l.sector)) + dato('Observaciones', esc(l.observaciones), true) + '</div></div>';
+      dato('Rubro', esc(l.rubro)) + dato('Sector', esc(l.sector)) +
+      dato('En el plano', zonasDe(l).length ? zonasDe(l).map(function (z) { return '<span class="pill pill-gris">' + esc(z.replace(/^L-/, '')) + ' <button class="x" data-accion="quitar-zona" data-zona="' + esc(z) + '" title="Sacar esta zona del plano de la unidad">✕</button></span>'; }).join(' ')
+        : (tienePlano(l.planta) ? '<span class="mini">Sin ubicar. Para ubicarla, tocá su zona punteada en el plano.</span>' : '—'), true) +
+      dato('Observaciones', esc(l.observaciones), true) + '</div></div>';
     if (r.contrato) {
       var c = r.contrato;
       if (r.contratoIncompleto) h += '<div class="aviso">A este contrato le faltan datos (fechas de inicio y fin, o monto): se cargó desde las planillas de alquileres y cobranzas, que no los tienen. Completalo desde la pestaña Contrato → Editar, o en la planilla de relevamiento.</div>';
@@ -556,9 +570,9 @@
     if (r.totalDeuda > 0) h += '<div class="aviso">Debe <strong>' + fmtMonto(r.totalDeuda) + '</strong>: ' + descDeuda(r.deuda) + '.</div>';
     else if (r.contrato) h += '<div class="aviso aviso-ok">Al día.</div>';
     var abiertas = cuotas.filter(function (q) { return q.estado !== 'PAGADA'; });
-    h += '<div class="acciones" style="margin:0 0 10px">' + (abiertas.length ? '<button class="btn btn-primario" data-accion="registrar-pago">+ Registrar pago</button>' : '') + '</div>';
+    h += '<div class="acciones" style="margin:0 0 10px">' + (abiertas.length ? '<button class="btn btn-primario" data-accion="registrar-pago">+ Registrar pago</button>' : '') + '<button class="btn" data-accion="cuota-manual">+ Cargar cuota a mano</button></div>';
     h += '<div class="bloque"><h3>Cuotas</h3>';
-    if (!cuotas.length) h += '<div class="vacio">Todavía no hay cuotas generadas para este local. Usá “+ Cuotas del mes” arriba.</div>';
+    if (!cuotas.length) h += '<div class="vacio">Todavía no hay cuotas para esta unidad. Se crean al importar la planilla de cobranzas del mes, con “Generar cuotas del mes” (si tiene contrato) o a mano con el botón de arriba.</div>';
     else {
       h += '<div class="tabla-wrap"><table class="tabla"><tr><th>Período</th><th>Concepto</th><th class="num">Monto</th><th class="num">Saldo</th><th>Estado</th></tr>' + cuotas.map(function (q) {
         var saldo = REGLAS.saldoCuota(D, q); var vencida = q.estado !== 'PAGADA' && q.vencimiento < HOY;
@@ -566,15 +580,16 @@
         var txt = q.estado === 'PAGADA' ? 'Pagada' : vencida ? (q.estado === 'PARCIAL' ? 'Parcial · vencida' : 'Vencida') : (q.estado === 'PARCIAL' ? 'Parcial' : 'Vence ' + fmtFecha(q.vencimiento));
         var sinPagos = !D.pagos.some(function (p) { return p.id_cuota === q.id_cuota; });
         return '<tr' + (q.estado !== 'PAGADA' ? ' class="fila-click" data-accion="registrar-pago" data-cuota="' + q.id_cuota + '" title="Registrar pago de esta cuota"' : '') + '><td>' + fmtPeriodo(q.periodo) + '</td><td>' + q.concepto.charAt(0) + q.concepto.slice(1).toLowerCase() + '</td><td class="num">' + fmtMonto(q.monto) + '</td><td class="num">' + (saldo ? fmtMonto(saldo) : '—') + '</td><td><span class="pill ' + pill + '">' + txt + '</span>' +
+          ' <button class="btn btn-chico" data-accion="corregir-cuota" data-cuota="' + q.id_cuota + '" title="Corregir el monto o el vencimiento">Corregir</button>' +
           (sinPagos ? ' <button class="btn btn-chico" data-accion="anular-cuota" data-cuota="' + q.id_cuota + '" title="Anular esta cuota (se generó por error). Solo se puede si no tiene pagos.">Anular</button>' : '') + '</td></tr>';
       }).join('') + '</table></div>';
     }
     h += '</div>';
     var pagos = D.pagos.filter(function (p) { return p.id_local === l.id_local; }).sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; });
     h += '<div class="bloque"><h3>Historial de pagos</h3>';
-    h += pagos.length ? '<div class="tabla-wrap"><table class="tabla"><tr><th>Fecha</th><th>Cuota</th><th class="num">Monto</th><th>Medio</th><th>Comprobante</th></tr>' + pagos.map(function (p) {
+    h += pagos.length ? '<div class="tabla-wrap"><table class="tabla"><tr><th>Fecha</th><th>Cuota</th><th class="num">Monto</th><th>Medio</th><th></th></tr>' + pagos.map(function (p) {
       var q = D.cuotas.filter(function (x) { return x.id_cuota === p.id_cuota; })[0];
-      return '<tr><td>' + fmtFecha(p.fecha) + '</td><td>' + (q ? q.concepto.toLowerCase() + ' ' + fmtPeriodo(q.periodo) : p.id_cuota) + '</td><td class="num">' + fmtMonto(p.monto) + '</td><td>' + esc(p.medio) + '</td><td>' + esc(p.comprobante) + '</td></tr>';
+      return '<tr><td>' + fmtFecha(p.fecha) + '</td><td>' + (q ? q.concepto.toLowerCase() + ' ' + fmtPeriodo(q.periodo) : p.id_cuota) + (p.comprobante ? '<div class="mini">' + esc(p.comprobante) + '</div>' : '') + '</td><td class="num">' + fmtMonto(p.monto) + '</td><td>' + esc(p.medio) + '</td><td class="num"><button class="btn btn-chico" data-accion="anular-pago" data-pago="' + p.id_pago + '" title="Anular este pago (se cargó mal)">Anular</button></td></tr>';
     }).join('') + '</table></div>' : '<div class="vacio">Sin pagos registrados.</div>';
     h += '</div>';
     return h;
@@ -625,6 +640,10 @@
         if (a === 'cerrar-contrato') formCerrarContrato(l, D.contratos.filter(function (c) { return c.id_contrato === b.dataset.id; })[0]);
         if (a === 'registrar-pago') formPago(l, b.dataset.cuota || '');
         if (a === 'anular-cuota') formAnularCuota(l, b.dataset.cuota);
+        if (a === 'corregir-cuota') formCorregirCuota(l, b.dataset.cuota);
+        if (a === 'cuota-manual') formCuotaManual(l);
+        if (a === 'anular-pago') formAnularPago(l, b.dataset.pago);
+        if (a === 'quitar-zona') formQuitarZona(l, b.dataset.zona);
         if (a === 'nueva-falla') formMant(l, null);
         if (a === 'editar-mant') formMant(l, D.mantenimiento.filter(function (m) { return m.id_mant === b.dataset.id; })[0]);
       };
@@ -632,8 +651,9 @@
   }
 
   // ---------- modal genérico ----------
-  function abrirModal(titulo, camposHtml, onSubmit, textoBoton) {
+  function abrirModal(titulo, camposHtml, onSubmit, textoBoton, ancho) {
     $('modal-titulo').textContent = titulo;
+    $('modal').classList.toggle('modal-ancho', !!ancho);
     var form = $('modal-form');
     form.innerHTML = camposHtml + '<div class="form-error" hidden><p class="error" id="modal-error"></p></div><div class="form-pie"><button type="button" class="btn" id="modal-cancelar">Cancelar</button><button type="submit" class="btn btn-primario">' + (textoBoton || 'Guardar') + '</button></div>';
     $('modal').hidden = false;
@@ -644,9 +664,13 @@
       var fd = {}; Array.prototype.forEach.call(form.elements, function (el) { if (el.name) fd[el.name] = el.type === 'checkbox' ? el.checked : el.value; });
       try {
         var resp = await onSubmit(fd);
+        if (resp && resp.sinCerrar) { btn.disabled = false; btn.textContent = textoBoton || 'Guardar'; return; }
         if (resp && resp.datos) setDatos(resp.datos);
         cerrarModal(); renderTodo(); marcarSync();
+        if (resp && resp.repetida) actualizarDatos(false);
         toast(resp && resp.mensaje ? resp.mensaje : 'Guardado.');
+        if (resp && resp.avisos && resp.avisos.length) mostrarAvisos(resp.mensaje, resp.avisos);
+        if (resp && resp.despues) resp.despues(resp);
       } catch (e) {
         $('modal-error').textContent = e.message; $('modal-error').parentNode.hidden = false;
         btn.disabled = false; btn.textContent = textoBoton || 'Guardar';
@@ -673,6 +697,7 @@
       campo('Nombre', inp('nombre', l.nombre, 'required')) + campo('Categoría', sel('categoria', D.listas.categorias || [], l.categoria, '— sin categoría —')) +
       campo('Superficie (m²)', inp('m2', l.m2, 'type="number" min="0" step="0.5"'), false, 'Vacío o 0 si no se conoce.') +
       campo('Rubro', sel('rubro', D.listas.rubros, l.rubro, '— sin rubro —')) + campo('Sector', sel('sector', D.listas.sectores, l.sector, '— sin sector —')) +
+      '<label class="campo ancho check"><input type="checkbox" name="activo"' + (l.activo !== false ? ' checked' : '') + '> Se alquila <span class="ayuda">Destildalo para espacios de uso interno (no cuentan en la ocupación ni en la deuda).</span></label>' +
       campo('Observaciones', '<textarea name="observaciones">' + esc(l.observaciones) + '</textarea>', true),
       function (fd) { fd.id_local = l.id_local; return API.guardarLocal(fd); });
   }
@@ -746,7 +771,8 @@
     var vig = D.contratos.filter(function (c) { return c.estado_contrato === 'VIGENTE'; }).length;
     abrirModal('Generar cuotas del mes',
       campo('Período', '<select name="periodo">' + pers.map(function (p) { return '<option value="' + p + '"' + (p === per ? ' selected' : '') + '>' + fmtPeriodo(p) + '</option>'; }).join('') + '</select>', true) +
-      '<div class="confirm aviso aviso-ok">Crea las cuotas de <strong>alquiler y expensas</strong> para los <strong>' + vig + '</strong> contratos vigentes, con vencimiento el día 10. Si alguna ya existe no se duplica: se puede repetir sin riesgo.</div>',
+      '<div class="confirm aviso aviso-ok">Crea las cuotas de <strong>alquiler y expensas</strong> para los <strong>' + vig + '</strong> contratos vigentes, con el monto del contrato y vencimiento el día 10. Si alguna ya existe no se duplica.</div>' +
+      '<div class="confirm aviso">Si el mes lo vas a cargar con la <strong>planilla de cobranzas</strong>, no hace falta: la importación crea las cuotas con el total facturado real.</div>',
       function (fd) { return API.generarCuotas(fd); }, 'Generar');
   }
 
@@ -767,21 +793,21 @@
   function mostrarAyuda() {
     abrirModal('Cómo se usa',
       '<div class="ayuda-texto ancho campo">' +
-      '<h3>El mapa</h3><p>Cada local aparece dibujado sobre el plano. El color dice cómo está: <strong>gris</strong> libre, <strong>teal</strong> alquilado y al día, <strong>naranja</strong> alquilado con deuda, <strong>azul rayado</strong> en refacción, <strong>violeta rayado</strong> en gestión judicial, <strong>gris claro</strong> de uso interno (no se alquila). El ícono 🔧 marca que tiene un trabajo de mantenimiento sin resolver, sea cual sea su color. Una zona punteada es una habitación del plano que todavía no tiene unidad asignada.</p>' +
-      '<p>No todo está en el plano: las <strong>góndolas</strong> del hall, las <strong>oficinas de planta alta</strong> y el <strong>predio norte</strong> aparecen solo en la lista de la izquierda (filtrá por categoría). Una unidad puede ocupar varias zonas del plano (por ejemplo 41A y 41B).</p>' +
-      '<p>Arriba del plano están los <strong>sectores</strong> (Block 1 a 8): al elegir uno el mapa hace zoom ahí y la lista de la izquierda muestra solo esos locales. También podés acercar con la rueda del mouse (o dos dedos en el celular), arrastrar para moverte y volver a la vista del sector con ⌂.</p>' +
-      '<h3>La ficha</h3><p>Hacé click en un local (en el plano o en la lista) y se abre su ficha. Arriba tenés los <strong>botones de lo más frecuente</strong>: Registrar pago, Reportar falla, Completar contrato, Ver en el plano y Editar. Debajo, cinco pestañas: Resumen, Contrato, Pagos, Mantenimiento e Historial.</p>' +
-      '<h3>En el celular</h3><p>La barra de abajo cambia entre <strong>Mapa</strong>, <strong>Lista</strong> y <strong>Alertas</strong>; en <strong>Más</strong> están las cuotas del mes, la actualización y la ayuda. Los números de arriba (ocupación, deuda, etc.) se pueden tocar: llevan a la lista ya filtrada.</p>' +
-      '<h3>Los datos viven en una planilla de Google</h3><p>La base de datos es la planilla <strong>"Locales Terminal - Datos"</strong> (botón 📗 arriba, o en Más). Todo lo que cargás en la app se escribe ahí, y todo lo que edites directo en la planilla aparece en la app al abrirla o al tocar ↻. No hace falta subir archivos.</p>' +
-      '<p>Si editás la planilla a mano: usá los desplegables de cada columna, no cambies los encabezados ni el <code>id_local</code>, y escribí las fechas como fecha normal (15/03/2025) o como AAAA-MM-DD. Si algo queda mal, la app lo avisa con un cartel naranja al arrancar.</p>' +
-      '<p>La app guarda además una copia local para abrir al instante; ↻ fuerza una relectura y muestra la hora de la última actualización.</p>' +
-      '<h3>Qué se carga a mano y qué no</h3><ul><li>El estado <strong>ALQUILADO</strong> lo pone la app sola cuando cargás un contrato, y lo saca cuando lo finalizás. No se puede forzar.</li><li>La <strong>deuda</strong> se calcula con las cuotas vencidas sin pagar. Para que un local figure al día, registrá el pago.</li><li>Lo único que marcás vos es <strong>LIBRE</strong> o <strong>EN REFACCIÓN</strong> (botón Editar en Resumen).</li></ul>' +
-      '<h3>Todos los meses</h3><p>Apretá <strong>+ Cuotas del mes</strong>. Crea la cuota de alquiler (y la de expensas si el contrato las tiene) de cada contrato vigente, con vencimiento el 10. Si ya estaban, no las duplica. Ojo: genera para <em>todos</em> los contratos vigentes, incluidos los que están en gestión judicial. Si alguna cuota no corresponde, en la pestaña Pagos del local tenés <strong>Anular</strong> (solo mientras no tenga pagos).</p>' +
-      '<h3>Registrar un pago</h3><p>Ficha → Pagos → <strong>+ Registrar pago</strong>, o click directo en la fila de la cuota. El monto viene precargado con el saldo; bajalo si es un pago parcial.</p>' +
-      '<h3>Mantenimiento</h3><p>Ficha → Mantenimiento → <strong>+ Reportar falla</strong>. Cuando se resuelve, actualizala a RESUELTO indicando quién intervino y el costo si lo hubo.</p>' +
-      '<h3>Alertas 🔔</h3><p>Contratos que vencen en 30/60/90 días, ajustes de alquiler próximos, locales en mora y fallas de prioridad ALTA. Click en una alerta te lleva al local.</p>' +
-      '<h3>Buscar y filtrar</h3><p>El buscador acepta nombre del local, inquilino, rubro o sector. Los chips filtran por situación; el plano atenúa los locales que no coinciden.</p>' +
+      '<h3>El plano</h3><p>Cada local aparece dibujado sobre el plano. El color dice cómo está: <strong>gris</strong> libre, <strong>teal</strong> alquilado y al día, <strong>naranja</strong> alquilado con deuda, <strong>azul rayado</strong> en refacción, <strong>violeta rayado</strong> en gestión judicial, <strong>gris claro</strong> no se alquila. El 🔧 marca una falla sin resolver. Las zonas <strong>punteadas</strong> son espacios del plano que todavía no tienen unidad: tocalas para darlas de alta o asignarlas.</p>' +
+      '<p>Las góndolas, oficinas de planta alta y el predio norte no están en el plano: aparecen en la lista.</p>' +
+      '<h3>La ficha</h3><p>Tocá un local (en el plano o en la lista). Arriba están los botones de lo más frecuente; abajo, las pestañas Resumen, Contrato, Pagos, Fallas e Historial.</p>' +
+      '<h3>Cobranzas del mes</h3><p>En <strong>Cobranzas</strong> ves el mes completo: cuánto se facturó, cuánto se cobró y quién tiene saldo. Tocá una fila para registrar el pago.</p>' +
+      '<p><strong>Importar la planilla de cobranzas</strong>: subí el Excel de administración (el de una hoja por mes, con NUMERO LOCAL, SUBCONCESIONARIO, TOTAL, TRANSFERENCIA, EFECTIVO, CHEQUE…). La app propone a qué unidad va cada fila; las que no puede adivinar te las pregunta, y se acuerda de tu respuesta para el mes siguiente. Si importás el mismo archivo dos veces no se duplica nada.</p>' +
+      '<h3>Cargar datos</h3><ul><li><strong>Unidad nueva</strong>: botón ＋ Cargar, o tocando una zona punteada del plano.</li><li><strong>Contrato</strong>: desde la ficha. Al cargarlo, la unidad pasa a ALQUILADO sola; al finalizarlo, a LIBRE.</li><li><strong>Cuota a mano</strong>: ficha → Pagos. Para corregir un monto, botón Corregir en la cuota.</li><li><strong>Pago cargado mal</strong>: ficha → Pagos → Anular (queda en el historial con el motivo).</li><li><strong>Listas</strong> (rubros, medios de pago, quién interviene en fallas…): ＋ Cargar → Listas.</li></ul>' +
+      '<h3>Qué calcula la app sola</h3><ul><li>La <strong>deuda</strong>: cuotas vencidas sin pagar.</li><li>El estado <strong>ALQUILADO</strong>: lo pone el contrato.</li><li>Las <strong>alertas</strong>: contratos que vencen en 30/60/90 días, ajustes próximos, mora y fallas de prioridad ALTA.</li></ul>' +
+      '<h3>Dónde quedan los datos</h3><p>En la base de la plataforma INGECO, con una copia en la planilla de Google "Locales Terminal - Datos" (☰ → Abrir la planilla) que se actualiza cada 5 minutos. Todo cambio queda en el Historial con el nombre de quien lo hizo.</p>' +
       '</div>', function () { return Promise.resolve({ mensaje: '' }); }, 'Cerrar');
+    $('modal-cancelar').hidden = true;
+  }
+  function mostrarAvisos(titulo, avisos) {
+    abrirModal('Para revisar',
+      '<div class="campo ancho"><p>' + esc(titulo) + '</p><ul class="lista-avisos">' + avisos.map(function (a) { return '<li>' + esc(a) + '</li>'; }).join('') + '</ul></div>',
+      function () { return Promise.resolve({ mensaje: '' }); }, 'Entendido');
     $('modal-cancelar').hidden = true;
   }
 
@@ -793,31 +819,320 @@
     b.hidden = false;
   }
 
-  // ---------- vistas (celular: una por vez) ----------
+  // ---------- vistas ----------
+  // mapa / lista (celular: una por vez; escritorio: las dos juntas), cobranzas, alertas (panel), mas (menú de carga)
   function setVista(v) {
-    if (v === 'alertas') { renderAlertas(); $('ficha').hidden = true; $('panel-alertas').hidden = false; $('ficha-fondo').hidden = false; return; }
-    if (v === 'mas') { mostrarMas(); return; }
-    vistaMovil = v;
-    $('layout').setAttribute('data-vista', v);
-    $('nav-movil').querySelectorAll('button').forEach(function (b) { b.classList.toggle('activa', b.dataset.vista === v); });
+    if (v === 'alertas') { renderAlertas(); $('ficha').hidden = true; $('panel-alertas').hidden = false; $('ficha-fondo').hidden = false; marcarNav('alertas'); return; }
+    if (v === 'mas') { menuCargar(); return; }
+    vistaActual = v;
     $('panel-alertas').hidden = true; if ($('ficha').hidden) $('ficha-fondo').hidden = true;
-    if (v === 'mapa' && vistaBase) { setViewBox(cajaSector(sectorActual)); }
+    var cob = v === 'cobranzas';
+    $('vista-cobranzas').hidden = !cob; $('vista-principal').hidden = cob;
+    if (cob) renderCobranzas();
+    else {
+      vistaMovil = v;
+      $('layout').setAttribute('data-vista', v);
+      if (v === 'mapa' && vistaBase) { setViewBox(cajaSector(sectorActual)); }
+    }
+    marcarNav(v);
     window.scrollTo({ top: 0 });
   }
-  function mostrarMas() {
-    abrirModal('Más opciones',
-      '<div class="menu-mas">' +
-      '<button type="button" class="btn" id="mas-cuotas"><span class="nav-ico">🧾</span>Generar cuotas del mes</button>' +
-      '<button type="button" class="btn" id="mas-actualizar"><span class="nav-ico">↻</span>Actualizar desde la planilla</button>' +
-      (planillaUrl ? '<a class="btn" id="mas-planilla" href="' + esc(planillaUrl) + '" target="_blank" rel="noopener"><span class="nav-ico">📗</span>Abrir la planilla de Google</a>' : '') +
-      '<button type="button" class="btn" id="mas-ayuda"><span class="nav-ico">?</span>Cómo se usa</button>' +
-      '<button type="button" class="btn" id="mas-salir"><span class="nav-ico">⏏</span>Cerrar sesión</button>' +
-      '</div>', function () { return Promise.resolve({ mensaje: '' }); }, 'Cerrar');
+  function marcarNav(v) {
+    $('nav-movil').querySelectorAll('button').forEach(function (b) { b.classList.toggle('activa', b.dataset.vista === v); });
+    $('pestanas').querySelectorAll('button').forEach(function (b) { b.classList.toggle('activa', b.dataset.vista === v || (v === 'lista' && b.dataset.vista === 'mapa')); });
+  }
+  function menuBotones(items) {
+    return '<div class="menu-mas">' + items.map(function (it) {
+      return it.href ? '<a class="btn" href="' + esc(it.href) + '" target="_blank" rel="noopener"><span class="nav-ico">' + it.ico + '</span><span><strong>' + esc(it.t) + '</strong>' + (it.d ? '<small>' + esc(it.d) + '</small>' : '') + '</span></a>'
+        : '<button type="button" class="btn" data-item="' + it.id + '"><span class="nav-ico">' + it.ico + '</span><span><strong>' + esc(it.t) + '</strong>' + (it.d ? '<small>' + esc(it.d) + '</small>' : '') + '</span></button>';
+    }).join('') + '</div>';
+  }
+  function abrirMenu(titulo, items) {
+    abrirModal(titulo, menuBotones(items), function () { return Promise.resolve({ mensaje: '' }); }, 'Cerrar');
     $('modal-form').querySelector('button[type=submit]').hidden = true; $('modal-cancelar').textContent = 'Cerrar';
-    $('mas-cuotas').onclick = function () { cerrarModal(); formCuotas(); };
-    $('mas-actualizar').onclick = function () { cerrarModal(); actualizarDatos(true); };
-    $('mas-ayuda').onclick = function () { cerrarModal(); mostrarAyuda(); };
-    $('mas-salir').onclick = function () { cerrarModal(); API.salir(); mostrarPin(''); };
+    items.forEach(function (it) { var b = $('modal-form').querySelector('[data-item="' + it.id + '"]'); if (b) b.onclick = function () { cerrarModal(); it.fn(); }; });
+  }
+  function menuCargar() {
+    abrirMenu('Cargar datos', [
+      { id: 'imp', ico: '📥', t: 'Importar planilla de cobranzas', d: 'El Excel mensual de administración: crea cuotas y pagos', fn: function () { if (vistaActual !== 'cobranzas') setVista('cobranzas'); formImportar(); } },
+      { id: 'uni', ico: '🏬', t: 'Unidad nueva', d: 'Local, boletería, góndola, oficina…', fn: function () { formNuevaUnidad(null); } },
+      { id: 'cuo', ico: '🧾', t: 'Generar cuotas del mes', d: 'Con el monto de cada contrato vigente', fn: formCuotas },
+      { id: 'lis', ico: '📋', t: 'Listas de opciones', d: 'Rubros, medios de pago, tipos de falla, quién interviene', fn: formListas }
+    ]);
+  }
+  function menuMas() {
+    var items = [
+      { id: 'act', ico: '↻', t: 'Actualizar', d: 'Volver a leer los datos', fn: function () { actualizarDatos(true); } },
+      { id: 'ayu', ico: '?', t: 'Cómo se usa', fn: mostrarAyuda }
+    ];
+    if (planillaUrl) items.push({ id: 'pla', ico: '📗', t: 'Abrir la planilla de Google', d: 'Copia de los datos (se actualiza cada 5 minutos)', href: planillaUrl });
+    if (esMovil()) items.unshift({ id: 'car', ico: '＋', t: 'Cargar datos', d: 'Unidad nueva, cobranzas, listas', fn: menuCargar });
+    if (!window.INGECO_SESION) items.push({ id: 'sal', ico: '⏏', t: 'Salir', d: 'Olvidar el PIN en este equipo', fn: function () { API.salir(); try { localStorage.removeItem(CLAVE_CACHE); } catch (e) { } mostrarPin(''); } });
+    abrirMenu('Más opciones', items);
+  }
+
+  // ---------- COBRANZAS DEL MES ----------
+  function sumarMes(per, n) { var p = per.split('-').map(Number); var d = new Date(p[0], p[1] - 1 + n, 1); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2); }
+  function nombreMes(per) { var m = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre']; var p = per.split('-'); return m[parseInt(p[1], 10) - 1] + ' ' + p[0]; }
+  function ultimoPeriodoConCuotas() { var max = ''; D.cuotas.forEach(function (q) { if (q.periodo > max) max = q.periodo; }); return max || periodoActual(); }
+  function renderCobranzas() {
+    if (!D) return;
+    if (!cobPeriodo) cobPeriodo = D.cuotas.some(function (q) { return q.periodo === periodoActual(); }) ? periodoActual() : ultimoPeriodoConCuotas();
+    $('cob-mes-nombre').textContent = nombreMes(cobPeriodo);
+    var cuotas = D.cuotas.filter(function (q) { return q.periodo === cobPeriodo; });
+    var fact = 0, cob = 0, conSaldo = 0, pagadas = 0;
+    var filas = cuotas.map(function (q) {
+      var saldo = REGLAS.saldoCuota(D, q), cobrado = REGLAS.num(q.monto) - saldo;
+      fact += REGLAS.num(q.monto); cob += cobrado; if (saldo > 0.01) conSaldo++; else pagadas++;
+      var l = D.locales.filter(function (x) { return x.id_local === q.id_local; })[0];
+      var vig = REGLAS.contratoVigente(D, q.id_local);
+      return { q: q, l: l, saldo: saldo, cobrado: cobrado, quien: vig ? vig.inquilino : '' };
+    });
+    var pct = fact ? Math.round(cob / fact * 100) : 0;
+    $('cob-resumen').innerHTML = cuotas.length ?
+      '<div class="cob-kpi"><div class="kpi-label">Facturado</div><div class="kpi-valor">' + fmtMonto(fact) + '</div><div class="kpi-sub">' + cuotas.length + ' cuotas</div></div>' +
+      '<div class="cob-kpi ok"><div class="kpi-label">Cobrado</div><div class="kpi-valor">' + fmtMonto(cob) + '</div><div class="barra"><i style="width:' + pct + '%"></i></div><div class="kpi-sub">' + pct + '% · ' + pagadas + ' pagadas</div></div>' +
+      '<div class="cob-kpi deuda"><div class="kpi-label">Falta cobrar</div><div class="kpi-valor">' + fmtMonto(fact - cob) + '</div><div class="kpi-sub">' + conSaldo + ' con saldo</div></div>'
+      : '<div class="cob-vacio"><strong>' + nombreMes(cobPeriodo) + ' todavía no tiene cuotas.</strong><br>Importá la planilla de cobranzas de este mes (lo recomendado: toma el total facturado real) o generá las cuotas con el monto de cada contrato.</div>';
+    var defs = [['saldo', 'Con saldo', conSaldo], ['pagadas', 'Pagadas', pagadas], ['todas', 'Todas', cuotas.length]];
+    $('cob-filtros').innerHTML = cuotas.length ? defs.map(function (d) { return '<button class="chip' + (cobFiltro === d[0] ? ' activo' : '') + '" data-f="' + d[0] + '">' + d[1] + '<span class="n">' + d[2] + '</span></button>'; }).join('') : '';
+    $('cob-filtros').querySelectorAll('.chip').forEach(function (b) { b.onclick = function () { cobFiltro = b.dataset.f; renderCobranzas(); }; });
+    $('cob-buscador').hidden = !cuotas.length;
+    var t = cobTexto.toLowerCase();
+    var vis = filas.filter(function (x) {
+      if (cobFiltro === 'saldo' && x.saldo <= 0.01) return false;
+      if (cobFiltro === 'pagadas' && x.saldo > 0.01) return false;
+      if (t && [x.q.id_local, x.l ? x.l.nombre : '', x.quien].join(' ').toLowerCase().indexOf(t) < 0) return false;
+      return true;
+    }).sort(function (a, b) { return (b.saldo > 0.01) - (a.saldo > 0.01) || b.saldo - a.saldo || String(a.q.id_local).localeCompare(b.q.id_local); });
+    $('cob-lista').innerHTML = !cuotas.length ? '' : !vis.length ? '<div class="lista-vacia">Ninguna cuota con este filtro.</div>' : vis.map(function (x) {
+      var vencida = x.saldo > 0.01 && x.q.vencimiento < HOY;
+      var estado = x.saldo <= 0.01 ? '<span class="pill pill-aldia">Pagada</span>' : (x.cobrado > 0 ? '<span class="pill ' + (vencida ? 'pill-deuda' : 'pill-gris') + '">Parcial</span>' : '<span class="pill ' + (vencida ? 'pill-deuda' : 'pill-gris') + '">' + (vencida ? 'Vencida' : 'Vence ' + fmtFecha(x.q.vencimiento)) + '</span>');
+      return '<button type="button" class="cob-fila" data-id="' + esc(x.q.id_local) + '" data-cuota="' + esc(x.q.id_cuota) + '">' +
+        '<span class="cob-quien"><strong>' + esc(x.l ? x.l.nombre : x.q.id_local) + '</strong><small>' + esc(x.quien || (x.l && x.l.rubro) || x.q.id_local) + (x.q.concepto === 'EXPENSAS' ? ' · expensas' : '') + '</small></span>' +
+        '<span class="cob-montos"><span>' + fmtMonto(x.q.monto) + '</span>' + (x.saldo > 0.01 ? '<small>saldo ' + fmtMonto(x.saldo) + '</small>' : '<small>&nbsp;</small>') + '</span>' + estado + '</button>';
+    }).join('');
+    $('cob-lista').querySelectorAll('.cob-fila').forEach(function (b) {
+      b.onclick = function () {
+        var l = D.locales.filter(function (x) { return x.id_local === b.dataset.id; })[0]; if (!l) return;
+        var q = D.cuotas.filter(function (x) { return x.id_cuota === b.dataset.cuota; })[0];
+        if (q && q.estado !== 'PAGADA') formPago(l, q.id_cuota); else abrirFicha(l.id_local, 'pagos');
+      };
+    });
+  }
+
+  // ---------- IMPORTAR LA PLANILLA DE COBRANZAS ----------
+  var XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+  function cargarLectorExcel() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    return new Promise(function (ok, mal) {
+      var s = document.createElement('script'); s.src = XLSX_URL;
+      s.onload = function () { window.XLSX ? ok(window.XLSX) : mal(new Error('No se pudo cargar el lector de Excel.')); };
+      s.onerror = function () { mal(new Error('No se pudo cargar el lector de Excel. Revisá la conexión.')); };
+      document.head.appendChild(s);
+    });
+  }
+  var imp = null;   // { libro, hojas: [{nombre, aoa}], hoja, periodo, filas }
+  function formImportar() {
+    imp = null;
+    abrirModal('Importar planilla de cobranzas',
+      '<div class="campo ancho"><label>Archivo de Excel (.xlsx)</label><input type="file" id="imp-archivo" accept=".xlsx,.xls" required><div class="ayuda">La planilla de cobranzas de administración: una hoja por mes, con NUMERO LOCAL, SUBCONCESIONARIO, TOTAL, TRANSFERENCIA, EFECTIVO, CHEQUE, RETENCIONES.</div></div>' +
+      '<div id="imp-paso2" class="campo ancho"></div>',
+      function () { return enviarImportacion(); }, 'Importar', true);
+    var btn = $('modal-form').querySelector('button[type=submit]'); btn.disabled = true;
+    $('imp-archivo').onchange = async function () {
+      var f = this.files && this.files[0]; if (!f) return;
+      $('imp-paso2').innerHTML = '<div class="cargando"><span class="spinner"></span>Leyendo ' + esc(f.name) + '…</div>';
+      try {
+        var X = await cargarLectorExcel();
+        var buf = await f.arrayBuffer();
+        var libro = X.read(buf, { type: 'array', cellDates: true });
+        var hojas = libro.SheetNames.map(function (n) {
+          var ws = libro.Sheets[n];
+          var aoa = IMPORTAR.rellenarCombinadas(X.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null }), ws['!merges']);
+          return { nombre: n, aoa: aoa, lectura: IMPORTAR.leerHoja(aoa) };
+        }).filter(function (h) { return h.lectura.ok; });
+        if (!hojas.length) { var una = IMPORTAR.leerHoja(X.utils.sheet_to_json(libro.Sheets[libro.SheetNames[0]], { header: 1, raw: true, defval: null })); throw new Error(una.error || 'Ninguna hoja tiene el formato de la planilla de cobranzas.'); }
+        imp = { hojas: hojas, archivo: f.name };
+        // por defecto, la última hoja (el mes más reciente)
+        elegirHoja(hojas.length - 1);
+      } catch (e) {
+        $('imp-paso2').innerHTML = '<p class="error">' + esc(e.message) + '</p>';
+      }
+    };
+  }
+  function periodoDeHoja(nombre) {
+    var mes = IMPORTAR.mesDeHoja(nombre);
+    var anio = (String(nombre).match(/20\d\d/) || [])[0];
+    if (!mes) return periodoActual();
+    if (!anio) { var hoy = periodoActual().split('-').map(Number); anio = mes > hoy[1] ? hoy[0] - 1 : hoy[0]; }
+    return anio + '-' + ('0' + mes).slice(-2);
+  }
+  function opcionesUnidad(sel) {
+    var cats = {};
+    D.locales.slice().sort(function (a, b) { return String(a.nombre).localeCompare(String(b.nombre), 'es', { numeric: true }); }).forEach(function (l) {
+      var c = l.categoria || 'Otro'; (cats[c] = cats[c] || []).push(l);
+    });
+    return '<option value="">— elegir unidad —</option><option value="-"' + (sel === '-' ? ' selected' : '') + '>No importar esta fila</option>' +
+      Object.keys(cats).map(function (c) {
+        return '<optgroup label="' + esc(c) + '">' + cats[c].map(function (l) {
+          var vig = REGLAS.contratoVigente(D, l.id_local);
+          return '<option value="' + esc(l.id_local) + '"' + (l.id_local === sel ? ' selected' : '') + '>' + esc(l.nombre) + (vig ? ' · ' + esc(vig.inquilino) : '') + '</option>';
+        }).join('') + '</optgroup>';
+      }).join('');
+  }
+  function elegirHoja(i) {
+    var h = imp.hojas[i];
+    imp.hoja = h.nombre; imp.periodo = periodoDeHoja(h.nombre);
+    imp.filas = IMPORTAR.proponer(h.lectura.filas, D);
+    var pers = []; for (var k = -14; k <= 1; k++) pers.push(sumarMes(periodoActual(), k));
+    if (pers.indexOf(imp.periodo) < 0) pers.unshift(imp.periodo);
+    $('imp-paso2').innerHTML =
+      '<div class="imp-elegir">' +
+      (imp.hojas.length > 1 ? '<div class="campo"><label>Hoja</label><select id="imp-hoja">' + imp.hojas.map(function (x, j) { return '<option value="' + j + '"' + (j === i ? ' selected' : '') + '>' + esc(x.nombre) + '</option>'; }).join('') + '</select></div>' : '') +
+      '<div class="campo"><label>Es la cobranza de</label><select id="imp-periodo">' + pers.map(function (p) { return '<option value="' + p + '"' + (p === imp.periodo ? ' selected' : '') + '>' + nombreMes(p) + '</option>'; }).join('') + '</select></div>' +
+      '</div><div id="imp-tabla"></div>';
+    if ($('imp-hoja')) $('imp-hoja').onchange = function () { elegirHoja(Number(this.value)); };
+    $('imp-periodo').onchange = function () { imp.periodo = this.value; pintarImportacion(); };
+    pintarImportacion();
+  }
+  function pintarImportacion() {
+    var filas = imp.filas;
+    var ya = D.cuotas.filter(function (q) { return q.periodo === imp.periodo; }).length;
+    var pend = filas.filter(function (f) { return !f.omitir && !f.id_local; }).length;
+    var revisar = filas.filter(function (f) { return !f.omitir && f.id_local && f.revisar; }).length;
+    var okN = filas.filter(function (f) { return !f.omitir && f.id_local && f.id_local !== '-'; }).length;
+    var total = filas.reduce(function (s, f) { return s + (!f.omitir && f.id_local && f.id_local !== '-' ? f.total : 0); }, 0);
+    var html = '<div class="imp-resumen">' +
+      '<span class="pill pill-aldia">' + okN + ' filas para importar · ' + fmtMonto(total) + '</span>' +
+      (pend ? '<span class="pill pill-deuda">' + pend + ' sin unidad: elegila abajo</span>' : '') +
+      (revisar ? '<span class="pill pill-gris">' + revisar + ' para revisar</span>' : '') + '</div>' +
+      (ya ? '<div class="aviso">' + nombreMes(imp.periodo) + ' ya tiene ' + ya + ' cuotas cargadas. Importar de nuevo no duplica: corrige los totales y agrega solo los pagos que falten.</div>' : '') +
+      '<div class="imp-lista">' + filas.map(function (f, j) { return { f: f, j: j, o: f.omitir ? 3 : !f.id_local ? 0 : f.revisar ? 1 : 2 }; })
+        .sort(function (a, b) { return a.o - b.o || a.j - b.j; }).map(function (x) {
+        var f = x.f, j = x.j;
+        var clase = f.omitir ? 'omitida' : !f.id_local ? 'falta' : f.revisar ? 'revisar' : 'ok';
+        var cobrado = f.pagos.reduce(function (s, p) { return s + p.monto; }, 0);
+        return '<div class="imp-fila ' + clase + '">' +
+          '<div class="imp-origen"><strong>' + esc(f.numero || '—') + ' · ' + esc(f.nombre) + '</strong><small>Facturado ' + fmtMonto(f.total) + ' · cobrado ' + fmtMonto(cobrado) + (f.pagos.length ? ' (' + f.pagos.map(function (p) { return p.medio.toLowerCase(); }).join(', ') + ')' : '') + '</small></div>' +
+          (f.omitir ? '<div class="imp-como">' + esc(f.como) + '</div>' :
+            '<div class="imp-destino"><select data-j="' + j + '">' + opcionesUnidad(f.id_local) + '</select><small>' + (f.id_local === '-' ? 'no se importa' : f.id_local ? 'por ' + esc(f.como) : esc(f.como)) + '</small></div>') +
+          '</div>';
+      }).join('') + '</div>';
+    $('imp-tabla').innerHTML = html;
+    $('imp-tabla').querySelectorAll('select[data-j]').forEach(function (s) {
+      s.onchange = function () { var f = imp.filas[Number(s.dataset.j)]; f.id_local = s.value; f.como = s.value === '-' ? '' : 'elegida a mano'; f.revisar = false; pintarImportacion(); };
+    });
+    var btn = $('modal-form').querySelector('button[type=submit]');
+    btn.disabled = !!pend || !okN;
+    btn.textContent = pend ? 'Faltan ' + pend + ' por asignar' : 'Importar ' + okN + ' filas a ' + nombreMes(imp.periodo);
+  }
+  function enviarImportacion() {
+    if (!imp) return Promise.reject(new Error('Elegí el archivo.'));
+    var filas = IMPORTAR.agrupar(imp.filas.filter(function (f) { return f.id_local !== '-'; }));
+    return API.importarCobranzas({ periodo: imp.periodo, filas: filas }).then(function (r) {
+      cobPeriodo = imp.periodo; cobFiltro = 'saldo';
+      return r;
+    });
+  }
+
+  // ---------- UNIDADES Y PLANO ----------
+  function formNuevaUnidad(zona) {
+    var cats = D.listas.categorias || [];
+    abrirModal(zona ? 'Unidad nueva en la zona ' + zona.etiqueta : 'Unidad nueva',
+      campo('Categoría', sel('categoria', cats, zona ? 'Local comercial' : '', '— elegir —', 'required id="nu-cat"')) +
+      campo('Número', inp('numero', zona ? zona.etiqueta : '', 'required placeholder="Como figura en el plano o en la puerta" id="nu-num"')) +
+      '<div class="campo ancho"><div class="ayuda" id="nu-id">El código se arma solo con la categoría y el número.</div></div>' +
+      campo('Nombre', inp('nombre', '', 'placeholder="Opcional: si lo dejás vacío se arma solo"'), true) +
+      campo('Planta', sel('planta', ['PB', 'PA', 'EXT'], zona ? 'PB' : 'PB', undefined, zona ? 'disabled' : '') + (zona ? '<input type="hidden" name="planta" value="PB">' : ''), false, 'PB planta baja · PA oficinas de planta alta · EXT predio y exteriores') +
+      campo('Sector', sel('sector', D.listas.sectores, '', '— sin sector —')) +
+      campo('Superficie (m²)', inp('m2', '', 'type="number" min="0" step="0.5"')) +
+      campo('Rubro', sel('rubro', D.listas.rubros, '', '— sin rubro —')) +
+      (zona ? '<input type="hidden" name="zonas" value="' + esc(zona.id) + '">' : '') +
+      '<div class="confirm aviso aviso-ok">La unidad se crea <strong>LIBRE</strong>. Después, desde su ficha, le cargás el contrato.</div>',
+      function (fd) {
+        return API.crearLocal(fd).then(function (r) { r.despues = function () { if (r.id) abrirFicha(r.id, 'resumen', !!zona); }; return r; });
+      }, 'Crear unidad');
+    var c = $('nu-cat'), n = $('nu-num'), out = $('nu-id');
+    var sync = function () { var id = REGLAS.idDeUnidad(c.value, n.value); var ya = id && D.locales.some(function (l) { return l.id_local === id; }); out.textContent = id ? 'Código: ' + id + (ya ? ' — ya existe, buscala en la lista' : '') : 'El código se arma solo con la categoría y el número.'; out.className = 'ayuda' + (ya ? ' error-texto' : ''); };
+    c.onchange = sync; n.oninput = sync; sync();
+  }
+  function formZonaLibre(idZona, etiqueta) {
+    var sinUbicar = D.locales.filter(function (l) { return l.planta === plantaActual && !zonasDe(l).length; });
+    abrirMenu('Zona ' + etiqueta + ' del plano (sin unidad)', [
+      { id: 'nva', ico: '🏬', t: 'Crear una unidad nueva acá', d: 'Para un local que todavía no está cargado', fn: function () { formNuevaUnidad({ id: idZona, etiqueta: etiqueta }); } },
+      { id: 'asg', ico: '📍', t: 'Es una unidad que ya existe', d: sinUbicar.length + ' unidades de esta planta todavía no están ubicadas en el plano', fn: function () { formAsignarZona(idZona, etiqueta); } }
+    ]);
+  }
+  function formAsignarZona(idZona, etiqueta) {
+    var lista = D.locales.filter(function (l) { return l.planta === plantaActual; }).sort(function (a, b) { return (zonasDe(a).length - zonasDe(b).length) || String(a.nombre).localeCompare(String(b.nombre), 'es', { numeric: true }); });
+    abrirModal('Ubicar la zona ' + etiqueta,
+      campo('¿De qué unidad es?', '<select name="id_local" required><option value="">— elegir —</option>' + lista.map(function (l) {
+        var vig = REGLAS.contratoVigente(D, l.id_local);
+        return '<option value="' + esc(l.id_local) + '">' + esc(l.nombre) + (vig ? ' · ' + esc(vig.inquilino) : '') + (zonasDe(l).length ? ' (ya tiene ' + zonasDe(l).join(', ').replace(/L-/g, '') + ')' : ' (sin ubicar)') + '</option>';
+      }).join('') + '</select>', true, 'Si la unidad ya ocupa otra zona, se le suma esta (por ejemplo 41A y 41B).'),
+      function (fd) {
+        var l = D.locales.filter(function (x) { return x.id_local === fd.id_local; })[0];
+        if (!l) return Promise.reject(new Error('Elegí la unidad.'));
+        return API.guardarLocal({ id_local: l.id_local, zonas: zonasDe(l).concat([idZona]).join(';') });
+      }, 'Ubicar');
+  }
+  function formQuitarZona(l, zona) {
+    abrirModal('Sacar ' + zona.replace(/^L-/, '') + ' de ' + l.nombre,
+      '<div class="confirm aviso">La zona ' + esc(zona.replace(/^L-/, '')) + ' va a quedar punteada en el plano (sin unidad). La unidad y sus datos no cambian.</div>',
+      function () { return API.guardarLocal({ id_local: l.id_local, zonas: zonasDe(l).filter(function (z) { return z !== zona; }).join(';') }); }, 'Sacar del plano');
+  }
+
+  // ---------- CUOTAS Y PAGOS A MANO ----------
+  function formCuotaManual(l) {
+    var pers = []; for (var k = -6; k <= 2; k++) pers.push(sumarMes(periodoActual(), k));
+    var vig = REGLAS.contratoVigente(D, l.id_local);
+    abrirModal('Cuota a mano · ' + l.nombre,
+      campo('Mes', '<select name="periodo">' + pers.map(function (p) { return '<option value="' + p + '"' + (p === periodoActual() ? ' selected' : '') + '>' + nombreMes(p) + '</option>'; }).join('') + '</select>') +
+      campo('Concepto', sel('concepto', REGLAS.CONCEPTOS, 'ALQUILER')) +
+      campo('Monto ($)', inp('monto', vig ? vig.monto_alquiler : '', 'type="number" min="1" step="0.01" required')) +
+      campo('Vence', inp('vencimiento', '', 'type="date"'), false, 'Vacío = el 10 del mes.') +
+      (vig ? '' : '<div class="confirm aviso">Esta unidad no tiene contrato vigente: la cuota queda a nombre de la unidad.</div>'),
+      function (fd) { fd.id_local = l.id_local; return API.cargarCuota(fd); }, 'Cargar cuota');
+  }
+  function formCorregirCuota(l, idCuota) {
+    var q = D.cuotas.filter(function (x) { return x.id_cuota === idCuota; })[0]; if (!q) return;
+    var pagado = REGLAS.num(q.monto) - REGLAS.saldoCuota(D, q);
+    abrirModal('Corregir cuota · ' + q.concepto.toLowerCase() + ' ' + fmtPeriodo(q.periodo),
+      campo('Monto ($)', inp('monto', q.monto, 'type="number" min="' + Math.max(1, Math.ceil(pagado)) + '" step="0.01" required'), false, pagado ? 'Ya se cobraron ' + fmtMonto(pagado) + ': no puede ser menos.' : '') +
+      campo('Vence', inp('vencimiento', q.vencimiento, 'type="date" required')) +
+      '<div class="confirm aviso aviso-ok">El cambio queda en el historial con el valor anterior.</div>',
+      function (fd) { fd.id_cuota = idCuota; return API.editarCuota(fd); }, 'Guardar');
+  }
+  function formAnularPago(l, idPago) {
+    var p = D.pagos.filter(function (x) { return x.id_pago === idPago; })[0]; if (!p) return;
+    abrirModal('Anular pago · ' + l.nombre,
+      '<div class="confirm aviso">Se va a borrar el pago de <strong>' + fmtMonto(p.monto) + '</strong> (' + esc(p.medio.toLowerCase()) + ', ' + fmtFecha(p.fecha) + '). La cuota vuelve a quedar con ese saldo. Queda registrado en el historial.</div>' +
+      campo('Motivo', inp('motivo', '', 'required placeholder="Ej.: se cargó en el local equivocado"'), true),
+      function (fd) { fd.id_pago = idPago; return API.anularPago(fd); }, 'Anular pago');
+  }
+
+  // ---------- LISTAS ----------
+  var NOMBRE_LISTA = { rubros: 'Rubros', medios_pago: 'Medios de pago', tipos_falla: 'Tipos de falla', intervinientes: 'Quién interviene en fallas', sectores: 'Sectores', indices_ajuste: 'Índices de ajuste' };
+  function formListas() {
+    abrirMenu('Listas de opciones', Object.keys(NOMBRE_LISTA).map(function (k) {
+      return { id: k, ico: '📋', t: NOMBRE_LISTA[k], d: (D.listas[k] || []).length + ' opciones', fn: function () { formLista(k); } };
+    }));
+  }
+  function formLista(k) {
+    var vals = (D.listas[k] || []).slice();
+    abrirModal(NOMBRE_LISTA[k],
+      '<div class="campo ancho"><div class="lista-edit" id="le"></div><div class="le-nuevo"><input id="le-nuevo" placeholder="Agregar opción…"><button type="button" class="btn" id="le-agregar">Agregar</button></div>' +
+      '<div class="ayuda">Quitar una opción no cambia los registros que ya la usan.</div></div>',
+      function () { return API.guardarLista({ lista: k, valores: vals }); }, 'Guardar lista');
+    function pintar() {
+      $('le').innerHTML = vals.map(function (v, i) { return '<div class="le-item"><span>' + esc(v) + '</span><button type="button" class="btn btn-chico" data-i="' + i + '" aria-label="Quitar ' + esc(v) + '">✕</button></div>'; }).join('');
+      $('le').querySelectorAll('[data-i]').forEach(function (b) { b.onclick = function () { vals.splice(Number(b.dataset.i), 1); pintar(); }; });
+    }
+    function agregar() { var v = $('le-nuevo').value.trim(); if (!v) return; if (vals.some(function (x) { return x.toLowerCase() === v.toLowerCase(); })) { toast('Ya está en la lista.'); return; } vals.push(v); $('le-nuevo').value = ''; pintar(); $('le-nuevo').focus(); }
+    $('le-agregar').onclick = agregar;
+    $('le-nuevo').onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); agregar(); } };
+    pintar();
   }
 
   // ---------- carga y sincronización ----------
@@ -859,6 +1174,7 @@
       if (cache) {
         D = cache.datos; invalidar();
         await cargarPlano(); renderTodo(); marcarSync(new Date(cache.t));
+        abrirDesdeUrl();
         await actualizarDatos(false);
         return;
       }
@@ -877,7 +1193,16 @@
       }
       await cargarPlano();
       renderTodo(); marcarSync(); ocultarCargando();
+      abrirDesdeUrl();
     } finally { iniciando = false; }
+  }
+  // ?local=BOL-5 (lo usan los avisos de la App INGECO) abre esa ficha; #cobranzas abre la vista de cobranzas
+  function abrirDesdeUrl() {
+    var q = new URLSearchParams(location.search), id = q.get('local');
+    if (id && D.locales.some(function (l) { return l.id_local === id; })) {
+      abrirFicha(id, 'pagos');
+      q.delete('local'); try { history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash); } catch (e) { }
+    } else if (/cobranzas/.test(location.hash)) setVista('cobranzas');
   }
   function mostrarPin(msg) {
     $('app').hidden = true; $('pantalla-pin').hidden = false;
@@ -886,7 +1211,6 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
-    $('nombre-edificio').textContent = CONFIG.NOMBRE_EDIFICIO; $('pin-edificio').textContent = CONFIG.NOMBRE_EDIFICIO;
     $('pin-nota').hidden = !API.modoDemo;
     $('form-pin').onsubmit = async function (ev) {
       ev.preventDefault();
@@ -895,31 +1219,36 @@
       catch (e) { $('pin-error').textContent = e.message; $('pin-error').hidden = false; $('input-pin').value = ''; $('input-pin').focus(); }
       btn.disabled = false;
     };
-    $('btn-salir').onclick = function () { API.salir(); try { localStorage.removeItem(CLAVE_CACHE); } catch (e) { } mostrarPin(''); };
-    $('btn-ayuda').onclick = mostrarAyuda;
-    $('btn-cuotas').onclick = formCuotas;
+    $('btn-mas').onclick = menuMas;
+    $('btn-cargar').onclick = menuCargar;
     $('btn-actualizar').onclick = function () { if (D) actualizarDatos(true); };
     try { planillaUrl = localStorage.getItem('locales_planilla_url') || ''; } catch (e) { }
-    $('btn-planilla').onclick = function () { if (planillaUrl) window.open(planillaUrl, '_blank', 'noopener'); };
-    $('btn-planilla').hidden = !planillaUrl;
-    $('btn-alertas').onclick = function () { setVista('alertas'); };
-    $('alertas-cerrar').onclick = function () { $('panel-alertas').hidden = true; $('ficha-fondo').hidden = true; };
-    $('alertas-volver').onclick = function () { $('panel-alertas').hidden = true; $('ficha-fondo').hidden = true; };
+    if (window.INGECO_USUARIO && window.INGECO_USUARIO.nombre_visible) $('quien').textContent = window.INGECO_USUARIO.nombre_visible;
+    $('alertas-cerrar').onclick = function () { $('panel-alertas').hidden = true; $('ficha-fondo').hidden = true; marcarNav(vistaActual); };
+    $('alertas-volver').onclick = $('alertas-cerrar').onclick;
     $('ficha-cerrar').onclick = cerrarFicha;
     $('ficha-volver').onclick = cerrarFicha;
-    $('ficha-fondo').onclick = function () { cerrarFicha(); $('panel-alertas').hidden = true; };
+    $('ficha-fondo').onclick = function () { cerrarFicha(); $('panel-alertas').hidden = true; marcarNav(vistaActual); };
     $('nav-movil').querySelectorAll('button').forEach(function (b) { b.onclick = function () { setVista(b.dataset.vista); }; });
+    $('pestanas').querySelectorAll('button').forEach(function (b) { b.onclick = function () { setVista(b.dataset.vista); }; });
+    $('cob-anterior').onclick = function () { cobPeriodo = sumarMes(cobPeriodo, -1); renderCobranzas(); };
+    $('cob-siguiente').onclick = function () { cobPeriodo = sumarMes(cobPeriodo, 1); renderCobranzas(); };
+    $('cob-importar').onclick = formImportar;
+    $('cob-generar').onclick = formCuotas;
+    $('cob-buscador').oninput = function () { cobTexto = this.value.trim(); renderCobranzas(); };
     if (esMovil()) $('referencia').open = false;   // en el celular las referencias arrancan plegadas para dejar lugar al plano
     window.addEventListener('popstate', function () { if (!$('ficha').hidden) cerrarFicha(); });
     $('modal-cerrar').onclick = cerrarModal;
     $('modal').addEventListener('click', function (e) { if (e.target === $('modal')) cerrarModal(); });
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { if (!$('modal').hidden) cerrarModal(); else if (!$('ficha').hidden) cerrarFicha(); else if (!$('panel-alertas').hidden) { $('panel-alertas').hidden = true; $('ficha-fondo').hidden = true; } } });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { if (!$('modal').hidden) cerrarModal(); else if (!$('ficha').hidden) cerrarFicha(); else if (!$('panel-alertas').hidden) { $('panel-alertas').hidden = true; $('ficha-fondo').hidden = true; marcarNav(vistaActual); } } });
     $('ficha-tabs').querySelectorAll('button').forEach(function (b) { b.onclick = function () { tabFicha = b.dataset.tab; renderFicha(); }; });
     $('buscador').oninput = function () { textoBusqueda = $('buscador').value.trim(); renderLista(); pintarMapa(); };
     $('zoom-mas').onclick = function () { zoomEn(1.5); };
     $('zoom-menos').onclick = function () { zoomEn(1 / 1.5); };
     $('zoom-reset').onclick = function () { if (vistaSector) setViewBox(cajaSector(sectorActual)); };
     window.addEventListener('resize', function () { if (vistaBase) { vistaSector = cajaSector(sectorActual); setViewBox(vistaSector); } });
+    // Vuelve a leer al volver a la pestaña (si pasaron más de 2 minutos): así nadie trabaja con datos viejos
+    document.addEventListener('visibilitychange', function () { if (!document.hidden && D && ultimaSync && Date.now() - ultimaSync > 120000 && $('modal').hidden) actualizarDatos(false); });
 
     if (API.tienePin()) iniciar(); else mostrarPin('');
   });

@@ -1,101 +1,132 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<script src="https://marcoskatz-cmd.github.io/app-ingeco/guard.js" data-modulo="LOCALES_TERMINAL"></script>
+<script src="https://app.ingecosa.com.ar/guard.js" data-modulo="LOCALES_TERMINAL"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Locales · Terminal INGECO</title>
-<meta name="theme-color" content="#0f172a">
-<link rel="stylesheet" href="styles.css?v=20261014a">
+<title>Locales · Terminal de Tucumán</title>
+<meta name="theme-color" content="#ffffff">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-192.png">
+<link rel="stylesheet" href="https://app.ingecosa.com.ar/ingeco.css">
+<script src="https://app.ingecosa.com.ar/ingeco.js" defer></script>
+<link rel="stylesheet" href="styles.css?v=20261222c">
 </head>
 <body>
 
-<!-- ================= PIN ================= -->
-<div id="pantalla-pin" class="pantalla-pin">
+<!-- ================= PIN (solo si se entra sin la App INGECO) ================= -->
+<div id="pantalla-pin" class="pantalla-pin" hidden>
   <form id="form-pin" class="caja-pin" autocomplete="off">
-    <div class="marca-pin"><span class="logo">▦</span> Locales</div>
-    <div class="sub-pin" id="pin-edificio"></div>
-    <label for="input-pin">PIN de acceso</label>
+    <img src="logo-terminal.png" alt="Terminal de Tucumán" class="logo-pin">
+    <div class="marca-pin">Locales</div>
+    <p class="sub-pin">Lo normal es entrar desde la <a href="https://app.ingecosa.com.ar/">App INGECO</a>. Si no podés, usá el PIN de respaldo.</p>
+    <label for="input-pin">PIN de respaldo</label>
     <input id="input-pin" type="password" inputmode="numeric" autocomplete="off" required>
     <button type="submit" class="btn btn-primario">Entrar</button>
     <p id="pin-error" class="error" hidden></p>
-    <p class="nota-pin" id="pin-nota" hidden>Sin conexión con Google · PIN provisorio <code>1234</code></p>
+    <p class="nota-pin" id="pin-nota" hidden>Modo demostración · PIN <code>1234</code></p>
   </form>
 </div>
 
 <!-- ================= APP ================= -->
 <div id="app" hidden>
   <header class="topbar">
+    <button class="ig-volver" data-ig-volver title="Volver a la App INGECO" aria-label="Volver a la App INGECO">‹</button>
     <div class="marca">
-      <span class="logo">▦</span>
-      <div>
+      <img src="logo-terminal.png" alt="Terminal de Tucumán" class="logo-marca">
+      <div class="marca-textos">
         <div class="titulo">Locales</div>
-        <div class="subtitulo" id="nombre-edificio"></div>
+        <div class="subtitulo" id="quien"></div>
       </div>
     </div>
+    <nav class="pestanas solo-pc" id="pestanas" aria-label="Secciones">
+      <button data-vista="mapa" class="activa">Plano y lista</button>
+      <button data-vista="cobranzas">Cobranzas</button>
+      <button data-vista="alertas">Alertas<span class="contador" id="alertas-num" hidden></span></button>
+    </nav>
     <div class="topbar-acciones">
-      <button class="btn btn-sec btn-sync" id="btn-actualizar" title="Volver a leer la planilla de Google"><span class="icono">↻</span><span class="sync-texto" id="sync-estado"></span></button>
-      <button class="btn btn-sec solo-pc" id="btn-planilla" title="Abrir la planilla de Google donde viven los datos" hidden>📗 Planilla</button>
-      <button class="btn btn-sec solo-pc" id="btn-cuotas" title="Crea las cuotas del mes para todos los contratos vigentes">+ Cuotas del mes</button>
-      <button class="btn btn-sec" id="btn-alertas" title="Alertas">🔔<span class="contador" id="alertas-num" hidden></span></button>
-      <button class="btn btn-sec solo-pc" id="btn-ayuda" title="Cómo se usa">? Ayuda</button>
-      <button class="btn btn-fantasma solo-pc" id="btn-salir" title="Cerrar sesión">Salir</button>
+      <button class="btn btn-sec btn-sync" id="btn-actualizar" title="Volver a leer los datos"><span class="icono">↻</span><span class="sync-texto" id="sync-estado"></span></button>
+      <button class="btn btn-primario solo-pc" id="btn-cargar" title="Cargar datos: unidad nueva, cobranzas del mes, listas">＋ Cargar</button>
+      <button class="btn btn-sec" id="btn-mas" title="Más opciones" aria-label="Más opciones">☰</button>
     </div>
   </header>
 
   <div id="banner-demo" class="banner banner-demo" hidden>
-    <strong>Sin conexión con la planilla de Google.</strong> Los datos son los del relevamiento, pero lo que cargues acá se guarda solo en esta pestaña.
+    <strong>Modo demostración.</strong> Lo que cargues acá se guarda solo en esta pestaña.
   </div>
   <div id="banner-diagnostico" class="banner banner-alerta" hidden></div>
 
-  <section class="kpis" id="kpis" aria-label="Resumen del edificio"></section>
-
-  <main class="layout" id="layout" data-vista="mapa">
-    <aside class="lateral" id="vista-lista">
-      <div class="lateral-cabecera">
-        <input id="buscador" class="buscador" type="search" placeholder="Buscar por número, inquilino o rubro…" autocomplete="off">
-        <select id="filtro-categoria" class="buscador" hidden></select>
-        <div class="chips" id="filtros"></div>
-        <div class="lista-resumen" id="lista-resumen"></div>
-      </div>
-      <ul class="lista-locales" id="lista-locales"></ul>
-    </aside>
-
-    <section class="mapa-wrap" id="vista-mapa">
-      <div class="mapa-cabecera">
-        <div class="tabs" id="plantas-tabs" hidden></div>
-        <div class="tabs tabs-sectores" id="sectores-tabs"></div>
-        <div class="zoom-botones">
-          <button class="btn btn-chico" id="zoom-menos" title="Alejar" aria-label="Alejar">−</button>
-          <button class="btn btn-chico" id="zoom-mas" title="Acercar" aria-label="Acercar">+</button>
-          <button class="btn btn-chico" id="zoom-reset" title="Volver a la vista del sector" aria-label="Centrar">⌂</button>
+  <!-- ====== Vista: plano y lista ====== -->
+  <div id="vista-principal">
+    <section class="kpis" id="kpis" aria-label="Resumen de la terminal"></section>
+    <main class="layout" id="layout" data-vista="mapa">
+      <aside class="lateral" id="vista-lista">
+        <div class="lateral-cabecera">
+          <input id="buscador" class="buscador" type="search" placeholder="Buscar número, inquilino o rubro…" autocomplete="off">
+          <select id="filtro-categoria" class="buscador" hidden></select>
+          <div class="chips" id="filtros"></div>
+          <div class="lista-resumen" id="lista-resumen"></div>
         </div>
-      </div>
-      <div class="mapa" id="mapa"><div class="cargando"><span class="spinner"></span>Cargando plano…</div></div>
-      <details class="referencia-caja" id="referencia" open>
-        <summary>Referencias</summary>
-        <div class="referencia">
-          <span><i class="sw sw-libre"></i>Libre</span>
-          <span><i class="sw sw-aldia"></i>Al día</span>
-          <span><i class="sw sw-deuda"></i>Con deuda</span>
-          <span><i class="sw sw-refaccion"></i>Refacción</span>
-          <span><i class="sw sw-judicial"></i>Judicial</span>
-          <span><i class="sw sw-inactivo"></i>Uso interno</span>
-          <span><i class="sw sw-sindatos"></i>Sin unidad</span>
-          <span><i class="sw sw-mant">🔧</i>Mant. pendiente</span>
-          <span class="referencia-tip solo-pc">Rueda del mouse o doble click para acercar · arrastrar para mover · click en un local abre su ficha</span>
-          <span class="referencia-tip solo-movil">Dos dedos para acercar · arrastrar para mover · tocá un local para abrir su ficha</span>
+        <ul class="lista-locales" id="lista-locales"></ul>
+      </aside>
+
+      <section class="mapa-wrap" id="vista-mapa">
+        <div class="mapa-cabecera">
+          <div class="tabs" id="plantas-tabs" hidden></div>
+          <div class="tabs tabs-sectores" id="sectores-tabs"></div>
+          <div class="zoom-botones">
+            <button class="btn btn-chico" id="zoom-menos" title="Alejar" aria-label="Alejar">−</button>
+            <button class="btn btn-chico" id="zoom-mas" title="Acercar" aria-label="Acercar">+</button>
+            <button class="btn btn-chico" id="zoom-reset" title="Volver a la vista del sector" aria-label="Centrar">⌂</button>
+          </div>
         </div>
-      </details>
-    </section>
-  </main>
+        <div class="mapa" id="mapa"><div class="cargando"><span class="spinner"></span>Cargando plano…</div></div>
+        <details class="referencia-caja" id="referencia" open>
+          <summary>Referencias</summary>
+          <div class="referencia">
+            <span><i class="sw sw-libre"></i>Libre</span>
+            <span><i class="sw sw-aldia"></i>Al día</span>
+            <span><i class="sw sw-deuda"></i>Con deuda</span>
+            <span><i class="sw sw-refaccion"></i>Refacción</span>
+            <span><i class="sw sw-judicial"></i>Judicial</span>
+            <span><i class="sw sw-inactivo"></i>No se alquila</span>
+            <span><i class="sw sw-sindatos"></i>Sin unidad</span>
+            <span><i class="sw sw-mant">🔧</i>Falla pendiente</span>
+            <span class="referencia-tip solo-pc">Rueda del mouse o doble click para acercar · arrastrar para mover · click en un local abre su ficha · click en una zona punteada para darla de alta</span>
+            <span class="referencia-tip solo-movil">Dos dedos para acercar · arrastrar para mover · tocá un local para abrir su ficha</span>
+          </div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <!-- ====== Vista: cobranzas del mes ====== -->
+  <section id="vista-cobranzas" class="vista-cobranzas" hidden aria-label="Cobranzas del mes">
+    <div class="cob-cabecera">
+      <div class="cob-mes">
+        <button class="btn btn-chico" id="cob-anterior" aria-label="Mes anterior">‹</button>
+        <div class="cob-mes-nombre" id="cob-mes-nombre"></div>
+        <button class="btn btn-chico" id="cob-siguiente" aria-label="Mes siguiente">›</button>
+      </div>
+      <div class="cob-acciones">
+        <button class="btn btn-primario" id="cob-importar">📥 Importar planilla de cobranzas</button>
+        <button class="btn" id="cob-generar">🧾 Generar cuotas del mes</button>
+      </div>
+    </div>
+    <div class="cob-resumen" id="cob-resumen"></div>
+    <div class="cob-filtros chips" id="cob-filtros"></div>
+    <input id="cob-buscador" class="buscador" type="search" placeholder="Buscar unidad o inquilino…" autocomplete="off">
+    <div id="cob-lista" class="cob-lista"></div>
+  </section>
 
   <!-- ================= BARRA INFERIOR (celular) ================= -->
   <nav class="nav-movil" id="nav-movil" aria-label="Secciones">
-    <button data-vista="mapa" class="activa"><span class="nav-ico">🗺️</span>Mapa</button>
+    <button data-vista="mapa" class="activa"><span class="nav-ico">🗺️</span>Plano</button>
     <button data-vista="lista"><span class="nav-ico">☰</span>Lista</button>
+    <button data-vista="cobranzas"><span class="nav-ico">💲</span>Cobranzas</button>
     <button data-vista="alertas"><span class="nav-ico">🔔</span>Alertas<span class="contador" id="alertas-num-movil" hidden></span></button>
-    <button data-vista="mas"><span class="nav-ico">⋯</span>Más</button>
+    <button data-vista="mas"><span class="nav-ico">＋</span>Cargar</button>
   </nav>
 
   <!-- ================= FICHA ================= -->
@@ -116,7 +147,7 @@
       <button data-tab="resumen" class="activa">Resumen</button>
       <button data-tab="contrato">Contrato</button>
       <button data-tab="pagos">Pagos</button>
-      <button data-tab="mantenimiento">Mantenimiento</button>
+      <button data-tab="mantenimiento">Fallas</button>
       <button data-tab="historial">Historial</button>
     </div>
     <div class="ficha-cuerpo" id="ficha-cuerpo"></div>
@@ -140,14 +171,15 @@
     </div>
   </div>
 
-  <div id="cargando-datos" class="cargando-datos" hidden><span class="spinner"></span><span id="cargando-texto">Leyendo la planilla de Google…</span></div>
+  <div id="cargando-datos" class="cargando-datos" hidden><span class="spinner"></span><span id="cargando-texto">Leyendo los datos…</span></div>
   <div id="toast" class="toast" hidden></div>
 </div>
 
-<!-- El parámetro ?v= evita que el navegador (o GitHub Pages) sirva una versión vieja tras un deploy. Subirlo con cada cambio. -->
-<script src="config.js?v=20261014a"></script>
-<script src="backend/Reglas.js?v=20261014a"></script>
-<script src="api.js?v=20261014a"></script>
-<script src="app.js?v=20261014a"></script>
+<!-- El parámetro ?v= evita que el navegador sirva una versión vieja tras publicar. Subirlo con cada cambio. -->
+<script src="config.js?v=20261222c"></script>
+<script src="reglas.js?v=20261222c"></script>
+<script src="importar.js?v=20261222c"></script>
+<script src="api.js?v=20261222c"></script>
+<script src="app.js?v=20261222c"></script>
 </body>
 </html>
