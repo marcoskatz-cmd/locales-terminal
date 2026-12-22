@@ -36,3 +36,9 @@ function reenviar_(metodo, e) {
   if (tipo.indexOf('text/html') === 0) return HtmlService.createHtmlOutput(r.getContentText());
   return ContentService.createTextOutput(r.getContentText()).setMimeType(ContentService.MimeType.JSON);
 }
+
+/** Correr UNA vez desde el editor (botón Ejecutar) para que Google pida el permiso de salir a internet. */
+function autorizar() {
+  var r = UrlFetchApp.fetch(DESTINO, { method: 'post', contentType: 'text/plain', payload: '{"accion":"ping"}', muteHttpExceptions: true });
+  Logger.log('Permiso OK. La plataforma respondió ' + r.getResponseCode());
+}
