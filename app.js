@@ -684,6 +684,8 @@
   function sel(name, lista, val, vacio, attrs) { return '<select name="' + name + '" ' + (attrs || '') + '>' + opciones(lista, val, vacio) + '</select>'; }
 
   // ---------- formularios ----------
+  // Los importes y los m² llevan step="any": con step="1" el navegador no deja guardar un saldo con centavos.
+  function centavos(n) { return Math.round(n * 100) / 100; }
   function formLocal(l, r) {
     var vig = !!r.contrato;
     // POKAYOKE: solo se ofrecen los estados que son válidos en esta situación
@@ -695,7 +697,7 @@
     abrirModal('Editar ' + l.nombre,
       campo('Estado', '<select name="estado">' + estados + '</select>', true, vig ? 'Para dejarlo LIBRE primero finalizá el contrato desde la pestaña Contrato. JUDICIAL se puede marcar con el contrato vigente.' : 'ALQUILADO se activa solo al cargar un contrato.') +
       campo('Nombre', inp('nombre', l.nombre, 'required')) + campo('Categoría', sel('categoria', D.listas.categorias || [], l.categoria, '— sin categoría —')) +
-      campo('Superficie (m²)', inp('m2', l.m2, 'type="number" min="0" step="0.5"'), false, 'Vacío o 0 si no se conoce.') +
+      campo('Superficie (m²)', inp('m2', l.m2, 'type="number" min="0" step="any"'), false, 'Vacío o 0 si no se conoce.') +
       campo('Rubro', sel('rubro', D.listas.rubros, l.rubro, '— sin rubro —')) + campo('Sector', sel('sector', D.listas.sectores, l.sector, '— sin sector —')) +
       '<label class="campo ancho check"><input type="checkbox" name="activo"' + (l.activo !== false ? ' checked' : '') + '> Se alquila <span class="ayuda">Destildalo para espacios de uso interno (no cuentan en la ocupación ni en la deuda).</span></label>' +
       campo('Observaciones', '<textarea name="observaciones">' + esc(l.observaciones) + '</textarea>', true),
@@ -708,9 +710,9 @@
       campo('Inquilino (razón social)', inp('inquilino', c.inquilino, 'required'), true) +
       campo('CUIT', inp('cuit', c.cuit, 'placeholder="30-12345678-9"')) + campo('Contacto', inp('contacto', c.contacto, 'placeholder="Nombre · teléfono"')) +
       campo('Fecha de inicio', inp('fecha_inicio', c.fecha_inicio, 'type="date" required')) + campo('Fecha de fin', inp('fecha_fin', c.fecha_fin, 'type="date" required')) +
-      campo('Alquiler mensual ($)', inp('monto_alquiler', c.monto_alquiler, 'type="number" min="1" step="1" required')) + campo('Expensas mensuales ($)', inp('expensas_mensuales', c.expensas_mensuales || 0, 'type="number" min="0" step="1"')) +
+      campo('Alquiler mensual ($)', inp('monto_alquiler', c.monto_alquiler, 'type="number" min="1" step="any" required')) + campo('Expensas mensuales ($)', inp('expensas_mensuales', c.expensas_mensuales || 0, 'type="number" min="0" step="any"')) +
       campo('Índice de ajuste', sel('indice_ajuste', D.listas.indices_ajuste, c.indice_ajuste)) + campo('Cada cuántos meses', sel('periodicidad_meses', [1, 2, 3, 4, 6, 12], String(c.periodicidad_meses))) +
-      campo('Próximo ajuste', inp('proxima_fecha_ajuste', c.proxima_fecha_ajuste, 'type="date"'), false, 'La app avisa 30 días antes.') + campo('Depósito / garantía ($)', inp('deposito', c.deposito || 0, 'type="number" min="0" step="1"')) +
+      campo('Próximo ajuste', inp('proxima_fecha_ajuste', c.proxima_fecha_ajuste, 'type="date"'), false, 'La app avisa 30 días antes.') + campo('Depósito / garantía ($)', inp('deposito', c.deposito || 0, 'type="number" min="0" step="any"')) +
       campo('Observaciones', '<textarea name="observaciones">' + esc(c.observaciones) + '</textarea>', true) +
       (esNuevo ? '<div class="confirm aviso aviso-ok">Al guardar, el local pasa a <strong>ALQUILADO</strong> automáticamente.</div>' : ''),
       function (fd) { fd.id_local = l.id_local; if (!esNuevo) fd.id_contrato = c.id_contrato; return API.guardarContrato(fd); });
@@ -720,7 +722,9 @@
     var r = resumenLocal(l);
     abrirModal('Finalizar contrato · ' + c.inquilino,
       campo('Motivo', sel('estado_contrato', ['FINALIZADO', 'RESCINDIDO'], 'FINALIZADO'), true, 'FINALIZADO: llegó a término. RESCINDIDO: se cortó antes.') +
-      campo('Fecha de fin efectiva', inp('fecha_fin', HOY < c.fecha_fin ? HOY : c.fecha_fin, 'type="date" required'), true) +
+      // Los contratos de la carga inicial no tienen fecha de inicio y el sistema la exige: se pide acá.
+      (c.fecha_inicio ? '' : campo('Fecha de inicio', inp('fecha_inicio', '', 'type="date" required'), true, 'Este contrato no la tiene cargada. Hace falta para poder finalizarlo.')) +
+      campo('Fecha de fin efectiva', inp('fecha_fin', !c.fecha_fin || HOY < c.fecha_fin ? HOY : c.fecha_fin, 'type="date" required'), true) +
       (r.totalDeuda > 0 ? '<div class="confirm aviso">Atención: este local debe <strong>' + fmtMonto(r.totalDeuda) + '</strong>. Las cuotas impagas siguen registradas después de cerrar el contrato.</div>' : '') +
       '<div class="confirm aviso aviso-ok">El local pasa a <strong>LIBRE</strong>. Esta acción queda registrada en el historial.</div>',
       function (fd) { fd.id_local = l.id_local; fd.id_contrato = c.id_contrato; return API.guardarContrato(fd); }, 'Confirmar cierre');
@@ -729,10 +733,10 @@
   function formPago(l, idCuotaPre) {
     var abiertas = D.cuotas.filter(function (q) { return q.id_local === l.id_local && q.estado !== 'PAGADA'; }).sort(function (a, b) { return a.periodo < b.periodo ? -1 : 1; });
     if (!abiertas.length) { toast('No hay cuotas pendientes en este local.'); return; }
-    var opts = abiertas.map(function (q) { return '<option value="' + q.id_cuota + '" data-saldo="' + REGLAS.saldoCuota(D, q) + '"' + (q.id_cuota === idCuotaPre ? ' selected' : '') + '>' + q.concepto + ' ' + fmtPeriodo(q.periodo) + ' · saldo ' + fmtMonto(REGLAS.saldoCuota(D, q)) + (q.vencimiento < HOY ? ' · VENCIDA' : '') + '</option>'; }).join('');
+    var opts = abiertas.map(function (q) { return '<option value="' + q.id_cuota + '" data-saldo="' + centavos(REGLAS.saldoCuota(D, q)) + '"' + (q.id_cuota === idCuotaPre ? ' selected' : '') + '>' + q.concepto + ' ' + fmtPeriodo(q.periodo) + ' · saldo ' + fmtMonto(REGLAS.saldoCuota(D, q)) + (q.vencimiento < HOY ? ' · VENCIDA' : '') + '</option>'; }).join('');
     abrirModal('Registrar pago · ' + l.nombre,
       campo('Cuota', '<select name="id_cuota" id="sel-cuota">' + opts + '</select>', true, 'Solo se muestran cuotas pendientes o con saldo.') +
-      campo('Monto ($)', inp('monto', '', 'type="number" min="1" step="1" required id="inp-monto"'), false, 'Precargado con el saldo. Bajalo si es un pago parcial.') +
+      campo('Monto ($)', inp('monto', '', 'type="number" min="0.01" step="any" required id="inp-monto"'), false, 'Precargado con el saldo. Bajalo si es un pago parcial.') +
       campo('Fecha de pago', inp('fecha', HOY, 'type="date" required')) +
       campo('Medio', sel('medio', D.listas.medios_pago, D.listas.medios_pago[0])) + campo('Comprobante / referencia', inp('comprobante', '')) +
       campo('Observaciones', inp('observaciones', ''), true),
@@ -756,7 +760,7 @@
       campo('Tipo de falla', sel('tipo_falla', D.listas.tipos_falla, m.tipo_falla)) + campo('Prioridad', sel('prioridad', REGLAS.PRIORIDADES, m.prioridad)) +
       campo('Descripción', '<textarea name="descripcion" required>' + esc(m.descripcion) + '</textarea>', true) +
       campo('Fecha de reporte', inp('fecha_reporte', m.fecha_reporte, 'type="date" required')) + campo('Estado', sel('estado', REGLAS.ESTADOS_MANT, m.estado, undefined, 'id="sel-estado-mant"')) +
-      campo('Quién intervino', sel('quien_intervino', D.listas.intervinientes, m.quien_intervino, '— todavía nadie —', 'id="sel-quien"'), false, 'Obligatorio para marcarla RESUELTA.') + campo('Costo ($)', inp('costo', m.costo, 'type="number" min="0" step="1"'), false, 'Dejar vacío si no aplica.') +
+      campo('Quién intervino', sel('quien_intervino', D.listas.intervinientes, m.quien_intervino, '— todavía nadie —', 'id="sel-quien"'), false, 'Obligatorio para marcarla RESUELTA.') + campo('Costo ($)', inp('costo', m.costo, 'type="number" min="0" step="any"'), false, 'Dejar vacío si no aplica.') +
       campo('Observaciones', '<textarea name="observaciones">' + esc(m.observaciones) + '</textarea>', true),
       function (fd) { fd.id_local = l.id_local; if (!esNueva) fd.id_mant = m.id_mant; return API.guardarMantenimiento(fd); });
     var se = $('sel-estado-mant'), sq = $('sel-quien');
@@ -1046,7 +1050,7 @@
       campo('Nombre', inp('nombre', '', 'placeholder="Opcional: si lo dejás vacío se arma solo"'), true) +
       campo('Planta', sel('planta', ['PB', 'PA', 'EXT'], zona ? 'PB' : 'PB', undefined, zona ? 'disabled' : '') + (zona ? '<input type="hidden" name="planta" value="PB">' : ''), false, 'PB planta baja · PA oficinas de planta alta · EXT predio y exteriores') +
       campo('Sector', sel('sector', D.listas.sectores, '', '— sin sector —')) +
-      campo('Superficie (m²)', inp('m2', '', 'type="number" min="0" step="0.5"')) +
+      campo('Superficie (m²)', inp('m2', '', 'type="number" min="0" step="any"')) +
       campo('Rubro', sel('rubro', D.listas.rubros, '', '— sin rubro —')) +
       (zona ? '<input type="hidden" name="zonas" value="' + esc(zona.id) + '">' : '') +
       '<div class="confirm aviso aviso-ok">La unidad se crea <strong>LIBRE</strong>. Después, desde su ficha, le cargás el contrato.</div>',
@@ -1090,16 +1094,16 @@
     abrirModal('Cuota a mano · ' + l.nombre,
       campo('Mes', '<select name="periodo">' + pers.map(function (p) { return '<option value="' + p + '"' + (p === periodoActual() ? ' selected' : '') + '>' + nombreMes(p) + '</option>'; }).join('') + '</select>') +
       campo('Concepto', sel('concepto', REGLAS.CONCEPTOS, 'ALQUILER')) +
-      campo('Monto ($)', inp('monto', vig ? vig.monto_alquiler : '', 'type="number" min="1" step="0.01" required')) +
+      campo('Monto ($)', inp('monto', vig ? vig.monto_alquiler : '', 'type="number" min="1" step="any" required')) +
       campo('Vence', inp('vencimiento', '', 'type="date"'), false, 'Vacío = el 10 del mes.') +
       (vig ? '' : '<div class="confirm aviso">Esta unidad no tiene contrato vigente: la cuota queda a nombre de la unidad.</div>'),
       function (fd) { fd.id_local = l.id_local; return API.cargarCuota(fd); }, 'Cargar cuota');
   }
   function formCorregirCuota(l, idCuota) {
     var q = D.cuotas.filter(function (x) { return x.id_cuota === idCuota; })[0]; if (!q) return;
-    var pagado = REGLAS.num(q.monto) - REGLAS.saldoCuota(D, q);
+    var pagado = centavos(REGLAS.num(q.monto) - REGLAS.saldoCuota(D, q));
     abrirModal('Corregir cuota · ' + q.concepto.toLowerCase() + ' ' + fmtPeriodo(q.periodo),
-      campo('Monto ($)', inp('monto', q.monto, 'type="number" min="' + Math.max(1, Math.ceil(pagado)) + '" step="0.01" required'), false, pagado ? 'Ya se cobraron ' + fmtMonto(pagado) + ': no puede ser menos.' : '') +
+      campo('Monto ($)', inp('monto', q.monto, 'type="number" min="' + Math.max(1, pagado) + '" step="any" required'), false, pagado ? 'Ya se cobraron ' + fmtMonto(pagado) + ': no puede ser menos.' : '') +
       campo('Vence', inp('vencimiento', q.vencimiento, 'type="date" required')) +
       '<div class="confirm aviso aviso-ok">El cambio queda en el historial con el valor anterior.</div>',
       function (fd) { fd.id_cuota = idCuota; return API.editarCuota(fd); }, 'Guardar');
